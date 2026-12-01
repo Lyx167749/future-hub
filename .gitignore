@@ -1,0 +1,31 @@
+# Keil build outputs
+OUT/
+LIST/
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.map
+*.lnp
+*.build_log.htm
+
+# Local backups
+_backup_*/
+_before_*/
+_prerevert_*/
+_refactor_*/
+*.bak
+*.bak_*
+*.saved_uv4
+*.uvgui.*
+
+# Tools and logs
+FlyMcu.exe
+FlyMcuConfig.ini
+ProgramLogs.txt
+
+# Editor and OS files
+.vscode/
+Thumbs.db
+Desktop.ini
