@@ -29,3 +29,14 @@ ProgramLogs.txt
 .vscode/
 Thumbs.db
 Desktop.ini
+
+# Web / Java build outputs
+node_modules/
+dist/
+dist-verify/
+target/
+.idea/
+*.class
+
+# Large media files
+*.mp4

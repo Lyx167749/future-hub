@@ -1,0 +1,114 @@
+/* =============================================================================
+ *  gh001 温室采集系统 —— 多文件模块说明
+ *
+ *  硬件：ESP32-S3 N16R8（Octal PSRAM，GPIO35/36/37 不可用）
+ *  依赖：WiFi(自带) + PubSubClient + ArduinoJson
+ *
+ *  ===== 文件一览（行数为2026-10-18 实际值）=====
+ *   文件                     行数   职责
+ *  ----------------------------------------------------------------------------
+ *   gh001_dual_bus.ino        332   主文件：setup() 初始化 + loop() 主循环
+ *
+ *   ── 配置与全局 ────────────────────────────────────────────
+ *   config.h                 188   ★最常改★ 全部配置宏：引脚/地址/时序/标定/网络
+ *   globals.h                 74   全局变量声明（extern）
+ *   globals.cpp               64   全局变量定义
+ *
+ *   ── 底层工具 ──────────────────────────────────────────────
+ *   util.h                    24   CRC16、十六进制打印、分隔线、失败诊断
+ *   util.cpp                 123
+ *
+ *   ── 485 通信 ──────────────────────────────────────────────
+ *   modbus.h                  23   两条总线的收发接口
+ *   modbus.cpp               274   transact1/2、readReg1/2
+ *
+ *   ── 数据采集 ──────────────────────────────────────────────
+ *   sensors.h                 28   采集接口
+ *   sensors.cpp              337   readGroup1/2、readSoil、readAllSensors、checkBus2
+ *
+ *   ── 执行器 ────────────────────────────────────────────────
+ *   actuators.h               28   喷雾 / 5路继电器 / 2路继电器 接口
+ *   actuators.cpp            426   mistSet、ledSetLevel、relaySet、ledApply
+ *
+ *   ── 人机交互 ──────────────────────────────────────────────
+ *   serial_cmd.h              10   串口命令解析接口
+ *   serial_cmd.cpp           146   唯一读 Serial 的地方（0~5/p/o/r1r0/m/h）
+ *   report.h                  16   报表接口
+ *   report.cpp               244   四段式串口报表
+ *
+ *   ── 数据与上报 ────────────────────────────────────────────
+ *   data.h                    15   时间与 JSON 接口
+ *   data.cpp                 115   getBeijingTime、buildJson
+ *   wifi_mqtt.h               31   连接 + 推送节拍接口
+ *   wifi_mqtt.cpp            213   connectWiFi、connectMqtt、publishData、dueForPush
+ *
+ *   ── 前端联动 ──────────────────────────────────────────────
+ *   mqtt_cmd.h                29   指令接收 + 状态上报接口
+ *   mqtt_cmd.cpp             446   onMqttCmd（详细诊断）、execDeviceCmd、publishStatus
+ *
+ *  ===== 依赖关系（有向图）=====
+ *   config.h ──► 所有模块（基础宏，无依赖）
+ *      ▲
+ *   globals.h ──► 所有模块（依赖 config.h）
+ *
+ *   util      ←── modbus, sensors, report, wifi_mqtt
+ *   modbus    ←── sensors
+ *   sensors   ←── serial_cmd
+ *   actuators ←── serial_cmd, mqtt_cmd, data, report
+ *   data      ←── report, wifi_mqtt
+ *   mqtt_cmd  ←── wifi_mqtt, actuators, report, serial_cmd
+ *
+ *   ★ actuators ↔ mqtt_cmd 是【双向】的：
+ *     mqtt_cmd 调 actuators 的 relaySet/mistSet/ledSetLevel；
+ *     而 actuators 的 relaySet 又回调 mqtt_cmd 的 publishStatus 上报状态。
+ *
+ *  ===== 以后怎么改 =====
+ *
+ *   【换线 / 换设备 / 改参数】→ 只动 config.h
+ *     引脚   BUS1_RX_PIN BUS1_TX_PIN BUS1_DE_PIN BUS2_* SOIL_ADC_PIN
+ *            MIST_PIN OUT_PINS RELAY1_PIN RELAY2_PIN
+ *     地址   LIGHT_ADDR TH_ADDR CO2_ADDR WIND_ADDR
+ *     标定   SOIL_ADC_DRY / SOIL_ADC_WET
+ *     开关极性 OUT_ACTIVE_HIGH（1=高电平吸合）
+ *     上电状态 OUT_INIT_ALL_OFF（1=上电全部断开）
+ *     网络   WIFI_SSID / MQTT_SERVER / MQTT_TOPIC
+ *
+ *   【改 485 协议】→ modbus.cpp（超时、功能码、CRC 位置）
+ *   【加一个传感器】→ sensors.h 加声明 + sensors.cpp 加实现
+ *   【加一个执行器】→ actuators.h 加声明 + actuators.cpp 加实现
+ *   【改前端交互】→ mqtt_cmd.cpp（字段名、设备映射、上报格式）
+ *   【改串口输出】→ report.cpp（报表格式）
+ *
+ *  ===== 五个必须记住的规则 =====
+ *
+ *   1) Serial.read() 只能出现在 serial_cmd.cpp 一个地方
+ *      它是破坏性读取，多处各自读会互相抢字符
+ *      （历史故障：输入 0 永远到不了 LED，因为被继电器分支吃掉了）
+ *
+ *   2) 挡位字段名做了多名字兼容
+ *      前端发 state / level / value / on 都能识别
+ *      但值必须是【数字】："3" 字符串和 true 布尔都会被忽略
+ *
+ *   3) ★ 全局变量只能在 globals.cpp 定义一次
+ *      其他 .cpp 只写extern 声明。
+ *      （历史故障：buf1/len1 在 globals.cpp 和 modbus.cpp 各定义一份，
+ *        编译期不报错，链接期才报 multiple definition）
+ *
+ *   4) ★ 工程文件名不能与 core 库的头文件重名
+ *      原来叫 network.h 的文件顶掉了 core 的 Network 库，
+ *      导致 NetworkInterface 等类型找不到、刷出上百条无关报错。
+ *      已改名 wifi_mqtt.h。禁用名单见代码参考手册第八章。
+ *
+ *   5) ★ 每个输出引脚都必须 pinMode(..., OUTPUT)
+ *      （历史故障：GPIO38/41 两路继电器漏了 pinMode，
+ *        一直是输入模式 → 显示 window=1 但继电器不动作。
+ *        digitalWrite 不返回错误，写失败也不会报错）
+ *
+ *  ===== 换电脑 / 重装 IDE 注意事项 =====
+ *   ★ 改完文件名或删除文件后，要清 Arduino 的 sketch 缓存：
+ *     C:\Users\<用户名>\AppData\Local\arduino\sketches\<工程哈希>\
+ *     否则旧的 .o 会被一起链接，报 multiple definition。
+ *   ★ 这些 .h / .cpp 必须和 .ino 放在【同一个文件夹】里，
+ *     Arduino IDE 才会一起编译。少一个文件或放错位置都会编译失败。
+ *   ★ 用「文件 → 打开」直接打开 .ino，不要只打开文件夹。
+ * ============================================================================= */
